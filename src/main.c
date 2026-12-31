@@ -237,7 +237,6 @@ static void add_variant(const Var *v) {
 
 static void turn(float steps);
 static void press_a(void) {
-  if (grab >= 0) { grab = -1; dirty = 1; return; }
   if (focus < 0) { if (wire.on) { wire.on = 0; say("cable dropped"); } return; }
   Hot o = hot[focus];
   if (wire.on) {
@@ -386,6 +385,9 @@ static void stick_menu(void) {              /* in the module browser either stic
   if (fabsf(x) > fabsf(y)) { if (x > 0.5f) held |= B_RIGHT; else if (x < -0.5f) held |= B_LEFT; }
   else { if (y > 0.5f) held |= B_DOWN; else if (y < -0.5f) held |= B_UP; }
 }
+static void step(int dx, int dy) {          /* d-pad: next target, or nudge the module being held */
+  if (grab >= 0) { cur_x += dx * 20; cur_y += dy * 20; } else jump(dx, dy);
+}
 static void update(float dt) {
   now_t += dt;
   if (note_t > 0) note_t -= dt;
@@ -422,10 +424,10 @@ static void update(float dt) {
     if (pressed(B_R3)) fit_all();
     float sp = 620 * dt / zoom;
     if (lx || ly) { cur_x += lx * sp; cur_y += ly * sp; }
-    if (rep(B_UP)) jump(0, -1);
-    if (rep(B_DOWN)) jump(0, 1);
-    if (rep(B_LEFT)) jump(-1, 0);
-    if (rep(B_RIGHT)) jump(1, 0);
+    if (rep(B_UP)) step(0, -1);
+    if (rep(B_DOWN)) step(0, 1);
+    if (rep(B_LEFT)) step(-1, 0);
+    if (rep(B_RIGHT)) step(1, 0);
     find_focus();
     if (pressed(B_A)) press_a();
     if (pressed(B_B)) press_b();
@@ -445,6 +447,7 @@ static void update(float dt) {
       else turn(r * dt * 30);
     } else knob_acc = 0;
     if (grab >= 0) { N[grab].x = (int)cur_x - grab_dx; N[grab].y = (int)cur_y - grab_dy; layout(); }
+    if (grab >= 0 && !(held & B_A)) { grab = -1; dirty = 1; }   /* A is held to move: letting go drops the module */
   }
   zoom_set(zoom + (zoom_t - zoom) * (1 - expf(-dt * 14)));
   /* the view follows the cursor */
@@ -615,12 +618,12 @@ static void draw_frame(void) {
   rect(0, SH - BOT, SW, BOT, BG, 255); line(0, SH - BOT, SW, SH - BOT, LINE, 255);
   const char *hint = "X  add     L2  save/load     right stick  zoom     Select  help";
   if (wire.on) hint = "A  plug the cable here      B  cancel";
-  else if (grab >= 0) hint = "move it, then A to drop";
+  else if (grab >= 0) hint = "left stick or d-pad moves it      release A to drop";
   else if (focus >= 0) switch (hot[focus].kind) {
     case H_IN: hint = N[hot[focus].node].src[hot[focus].idx] >= 0 ? "A  new cable      B  unplug" : "A  start a cable from this input"; break;
     case H_OUT: hint = "A  start a cable from this output      B  unplug all"; break;
     case H_KNOB: hint = N[hot[focus].node].type == M_DRUMS && hot[focus].idx < 48 ? "A  step on / off" : N[hot[focus].node].type == M_SAMPLER && hot[focus].idx == 0 ? "A  start / stop recording" : "L1 / R1  or right stick left/right  turn the knob"; break;
-    default: hint = N[hot[focus].node].type == M_OUT ? "A  move      X  add a module" : "A  move      Y  delete      X  add a module";
+    default: hint = N[hot[focus].node].type == M_OUT ? "hold A  move      X  add a module" : "hold A  move      Y  delete      X  add a module";
   }
   txt(16, SH - BOT + 10, 1, FG, "%s", hint);
   const char *sub = "";
@@ -676,7 +679,7 @@ static void draw_frame(void) {
   }
   if (help) {
     static const char *t[][2] = {{"d-pad", "jump to the next port, knob or title"}, {"left stick", "move around the patch"}, {"right stick", "up / down zoom, click: see all"}, {"X", "add a module"},
-      {"A on a port", "start a cable, A again on the other end"}, {"A on a title", "pick up the module, A to drop it"}, {"B", "unplug, or cancel"},
+      {"A on a port", "start a cable, A again on the other end"}, {"hold A on a title", "move the module, release to drop it"}, {"B", "unplug, or cancel"},
       {"L1 / R1", "turn the knob under the cursor"}, {"right stick L/R", "turn it smoothly"}, {"Y twice", "delete the module"},
       {"R2", "plays the BUTTON module"}, {"Start", "mute"}, {"L2", "save / load patches"}, {"Menu", "save and quit"}, {"Select + Start", "hold 2 s: save and quit"}};
     rect(110, 70, 804, 580, PANEL, 252); frame(110, 70, 804, 580, MID);
@@ -926,7 +929,10 @@ static void script(void) {
     printf("%-34s %s\n", "new patch is output only", c == 1 ? "ok" : "FAIL"); }
   /* the canvas has no edges */
   { patch_clear(); cur_x = 300; cur_y = 300; lx = -1; ly = -1; for (int i = 0; i < 400; i++) tick(0); lx = ly = 0; wait_s(0.3f);
-    int q = add_module(M_OSC); tap(B_A); lx = -1; for (int i = 0; i < 60; i++) tick(0); lx = 0; tap(B_A);
+    int q = add_module(M_OSC); lx = -1; for (int i = 0; i < 60; i++) tick(B_A); lx = 0; tick(0);
+    int dx = N[q].x; lx = -1; for (int i = 0; i < 20; i++) tick(0); lx = 0;
+    printf("%-34s %s\n", "releasing A drops the module", grab < 0 && N[q].x == dx ? "ok" : "FAIL");
+    go(H_TITLE, q, 0);
     int ok = N[q].x < -3000 && N[q].y < -2000; int qx = N[q].x, qy = N[q].y;
     patch_save(savepath); patch_clear(); patch_load(savepath); q = last_of(M_OSC);
     printf("%-34s %d,%d %s\n", "move and keep far modules", qx, qy, ok && N[q].x == qx && N[q].y == qy ? "ok" : "FAIL");

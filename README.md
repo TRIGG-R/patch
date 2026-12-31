@@ -42,7 +42,7 @@ This builds the arm64 binary and copies it to `Tools/tg5040/PATCH.pak`. Then ope
 | Right stick click | see the whole patch |
 | X | add a module (D-pad or either stick to browse, A to choose, B to go back) |
 | A on a port | start a cable, A again on the other end |
-| A on a title | pick up the module, A to drop it |
+| hold A on a title | move the module (left stick or D-pad), release to drop it |
 | B | unplug, or cancel |
 | L1 / R1 | turn the knob under the cursor |
 | Right stick left / right | turn it smoothly |
