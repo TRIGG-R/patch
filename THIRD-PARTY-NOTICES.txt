@@ -1,0 +1,4 @@
+font.ttf: IBM Plex Mono, Copyright 2017 IBM Corp., licensed under the SIL Open Font License 1.1
+(https://openfontlicense.org). Redistribution with this notice is allowed.
+
+Built against SDL2 and SDL2_ttf (zlib licence) and, on the device, ALSA (LGPL, dynamic linking).
