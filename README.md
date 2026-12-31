@@ -162,3 +162,7 @@ make deploy   # arm64 build (Docker) and copy to the console
 ```
 
 To avoid typing the address each time, create `local.mk` with `HOST = root@<console-ip>` and, if needed, `SSH = ssh -i <your-key>`.
+
+## License
+
+The code is released under the [GNU General Public License v3](LICENSE). The font (IBM Plex Mono) has its own license: see [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
