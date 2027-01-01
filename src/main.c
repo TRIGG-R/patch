@@ -112,13 +112,15 @@ static int port_row(const Node *n, int p) { return n->type == M_MIXER && p >= 8 
 static int port_rows(const Node *n) { int i = node_nin(n) + 2 * (n->type == M_MIXER), o = TYPES[n->type].nout; return i > o ? i : o; }
 static int knob_shown(const Node *n, int k) { return n->type != M_MIXER || k == 8 || k == 17 || (k < 8 ? k : k - 9) < node_nin(n); }
 static int node_rows(const Node *n) { return port_rows(n) + (n->type == M_SEQ16 ? 9 : n->type == M_MIXER ? node_nin(n) + 2 : TYPES[n->type].nk); }
+static const char *drum_name[3] = {"KICK", "SNARE", "HAT"};
 static int viz_h(int t) { return t == M_SPIN ? 190 : t == M_SCOPE ? 140 : t == M_TURING ? 56 : 0; }
 static int node_h(const Node *n) { return n->type == M_DRUMS ? TH + (port_rows(n) + 2) * RH + 16 * DRH + 8 : TH + node_rows(n) * RH + 8 + viz_h(n->type); }
 static void knob_pos(const Node *n, int k, int *x, int *y, int *w) {  /* inside the node; SEQ 16 has two columns */
   int pr = port_rows(n);
   *x = 0; *w = NW; *y = TH + (pr + k) * RH;
-  if (n->type == M_DRUMS) {                                            /* a header row, 16 steps in three columns, LEVEL */
+  if (n->type == M_DRUMS) {                                            /* the three names (they are the tunes), 16 steps in three columns, LEVEL */
     if (k < 48) { *w = NW / 3; *x = (k / 16) * (NW / 3); *y = TH + (pr + 1) * RH + (k % 16) * DRH; }
+    else if (k > 48) { *w = NW / 3; *x = (k - 49) * (NW / 3); *y = TH + pr * RH; }
     else *y = TH + (pr + 1) * RH + 16 * DRH;
     return;
   }
@@ -237,20 +239,22 @@ static void add_variant(const Var *v) {
 
 static void turn(float steps);
 static void press_a(void) {
-  if (focus < 0) { if (wire.on) { wire.on = 0; say("cable dropped"); } return; }
+  if (focus < 0) return;
   Hot o = hot[focus];
-  if (wire.on) {
-    if (o.kind == (wire.kind == H_OUT ? H_IN : H_OUT)) {
-      int s = wire.kind == H_OUT ? wire.node : o.node, sp = wire.kind == H_OUT ? wire.idx : o.idx;
-      int d = wire.kind == H_OUT ? o.node : wire.node, dp = wire.kind == H_OUT ? o.idx : wire.idx;
-      aout_lock(); cable(s, sp, d, dp); aout_unlock(); wire.on = 0; dirty = 1;
-    } else say(wire.kind == H_OUT ? "drop it on an input (left side)" : "drop it on an output (right side)");
-    return;
-  }
   if (o.kind == H_IN || o.kind == H_OUT) { wire.on = 1; wire.kind = o.kind; wire.node = o.node; wire.idx = o.idx; }
   else if (o.kind == H_TITLE) { grab = o.node; grab_dx = (int)cur_x - N[grab].x; grab_dy = (int)cur_y - N[grab].y; }
   else if (TYPES[N[o.node].type].steps[o.idx] == 2) turn(N[o.node].k[o.idx] > 0.5f ? -1 : 1);    /* on / off */
   else say("turn it with L1 / R1 or the right stick");
+}
+static void release_a(void) {        /* letting go of A: the cable plugs into the port under the cursor */
+  wire.on = 0;
+  if (focus < 0) { say("cable dropped"); return; }
+  Hot o = hot[focus];
+  if (o.kind == wire.kind && o.node == wire.node && o.idx == wire.idx) { say("hold A, move to the other end, release"); return; }
+  if (o.kind != (wire.kind == H_OUT ? H_IN : H_OUT)) { say(wire.kind == H_OUT ? "release on an input (left side)" : "release on an output (right side)"); return; }
+  int s = wire.kind == H_OUT ? wire.node : o.node, sp = wire.kind == H_OUT ? wire.idx : o.idx;
+  int d = wire.kind == H_OUT ? o.node : wire.node, dp = wire.kind == H_OUT ? o.idx : wire.idx;
+  aout_lock(); cable(s, sp, d, dp); aout_unlock(); dirty = 1;
 }
 static void press_b(void) {
   if (wire.on) { wire.on = 0; return; }
@@ -431,6 +435,7 @@ static void update(float dt) {
     find_focus();
     if (pressed(B_A)) press_a();
     if (pressed(B_B)) press_b();
+    if (wire.on && !(held & B_A)) release_a();
     if (pressed(B_X)) { menu = 1; fam = 0; wire.on = 0; grab = -1; }
     if (pressed(B_Y)) press_y();
     static float hold;
@@ -460,19 +465,20 @@ static void update(float dt) {
   peak = peak < 1e-4f ? 0 : peak;
 }
 
-/* ================= microphone: open only while a SAMPLER records it ================= */
+/* ================= microphone: open while a SAMPLER records it, or has its REC jack cabled ================= */
 static SDL_AudioDeviceID cap;
 static void cap_cb(void *u, Uint8 *s, int len) { mic_push((float *)s, len / 4); }
 static void mic_update(void) {
   int want = 0;
-  for (int i = 0; i < MAXN; i++) if (N[i].used && N[i].type == M_SAMPLER && N[i].k[0] > 0.5f && N[i].src[2] < 0) want = 1;
-  if (want && !cap) {
+  for (int i = 0; i < MAXN; i++) if (N[i].used && N[i].type == M_SAMPLER && (N[i].k[0] > 0.5f || N[i].src[3] >= 0) && N[i].src[2] < 0) want = 1;
+  static int failed; if (!want) failed = 0;
+  if (want && !cap && !failed) {
     SDL_AudioSpec w = {0}, have; w.freq = SR; w.format = AUDIO_F32SYS; w.channels = 1; w.samples = 512; w.callback = cap_cb;
     cap = SDL_OpenAudioDevice(NULL, 1, &w, &have, 0);
     for (int i = 0; !cap && i < SDL_GetNumAudioDevices(1); i++) cap = SDL_OpenAudioDevice(SDL_GetAudioDeviceName(i, 1), 1, &w, &have, 0);
     if (cap) SDL_PauseAudioDevice(cap, 0);
     else {
-      fprintf(stderr, "mic: %s\n", SDL_GetError()); say("no microphone: cable something into IN instead");
+      failed = 1; fprintf(stderr, "mic: %s\n", SDL_GetError()); say("no microphone: cable something into IN instead");
       for (int i = 0; i < MAXN; i++) if (N[i].used && N[i].type == M_SAMPLER && N[i].src[2] < 0) N[i].k[0] = 0;
     }
   } else if (!want && cap) { SDL_CloseAudioDevice(cap); cap = 0; dirty = 1; }
@@ -526,6 +532,14 @@ static void draw_frame(void) {
         continue;
       }
       char v[24]; knob_text(N[i].type, k, N[i].k[k], v, sizeof v);
+      if (N[i].type == M_DRUMS && k > 48) {                        /* the name of the part is its tune: value in the bottom line */
+        const char *word = drum_name[k - 49]; float t = N[i].k[k] - 0.5f;
+        if (on) BOX(kx + 1, ky, kw - 2, RH, LINE);
+        TEXT(kx + (kw - tw(0, word)) / 2, ky + 4, 0, on ? FG : MID, word);
+        BOX(kx + 8, ky + RH - 5, kw - 16, 2, LINE);                /* from the middle: up or down */
+        if (fabsf(t) > 0.01f) BOX(kx + kw / 2 + (t < 0 ? t * (kw - 16) : 0), ky + RH - 5, fabsf(t) * (kw - 16), 2, on ? ACC : DIM);
+        continue;
+      }
       if (on) BOX(kx + 1, ky, kw - 2, RH, LINE);
       int playing = N[i].s[1] && ((N[i].type == M_SEQ && k < 8 && (N[i].i + 7) % 8 == k) || (N[i].type == M_SEQ16 && k < 16 && (N[i].i + 15) % 16 == k));
       int pad_ = kw < NW ? 8 : 12;
@@ -534,10 +548,6 @@ static void draw_frame(void) {
       BOX(kx + pad_, ky + RH - 5, kw - 2 * pad_, 2, LINE); if (N[i].k[k] > 0) BOX(kx + pad_, ky + RH - 5, (kw - 2 * pad_) * N[i].k[k], 2, on || playing ? ACC : DIM);
     }
     int vy0 = y + TH + node_rows(&N[i]) * RH + 4;
-    if (N[i].type == M_DRUMS) {
-      static const char *V[3] = {"KICK", "SNARE", "HAT"};
-      for (int c = 0; c < 3; c++) TEXT(x + c * (NW / 3) + (NW / 3 - tw(0, V[c])) / 2, y + TH + port_rows(&N[i]) * RH + 6, 0, MID, V[c]);
-    }
     if (N[i].type == M_TURING) {                                   /* the loop as bars */
       int len = turing_len(&N[i]); float bw = (NW - 24.0f) / len;
       for (int k = 0; k < len; k++) { float bh = 4 + 40 * N[i].reg[k]; BOX(x + 12 + k * bw, vy0 + 48 - bh, bw - 2, bh, N[i].s[1] && N[i].i == k ? ACC : DIM); }
@@ -617,12 +627,16 @@ static void draw_frame(void) {
   /* bottom bar: what the buttons do here */
   rect(0, SH - BOT, SW, BOT, BG, 255); line(0, SH - BOT, SW, SH - BOT, LINE, 255);
   const char *hint = "X  add     L2  save/load     right stick  zoom     Select  help";
-  if (wire.on) hint = "A  plug the cable here      B  cancel";
+  if (wire.on) hint = "keep A held, release on the other end      B  cancel";
   else if (grab >= 0) hint = "left stick or d-pad moves it      release A to drop";
   else if (focus >= 0) switch (hot[focus].kind) {
-    case H_IN: hint = N[hot[focus].node].src[hot[focus].idx] >= 0 ? "A  new cable      B  unplug" : "A  start a cable from this input"; break;
-    case H_OUT: hint = "A  start a cable from this output      B  unplug all"; break;
-    case H_KNOB: hint = N[hot[focus].node].type == M_DRUMS && hot[focus].idx < 48 ? "A  step on / off" : N[hot[focus].node].type == M_SAMPLER && hot[focus].idx == 0 ? "A  start / stop recording" : "L1 / R1  or right stick left/right  turn the knob"; break;
+    case H_IN: hint = N[hot[focus].node].src[hot[focus].idx] >= 0 ? "hold A  new cable      B  unplug" : "hold A  pull a cable from this input"; break;
+    case H_OUT: hint = "hold A  pull a cable from this output      B  unplug all"; break;
+    case H_KNOB: if (N[hot[focus].node].type == M_DRUMS && hot[focus].idx > 48) {
+        static char th[80]; int k = hot[focus].idx;
+        snprintf(th, sizeof th, "%s tune %+.0f      L1 / R1  or right stick left/right", drum_name[k - 49], (N[hot[focus].node].k[k] - 0.5f) * 24); hint = th; break;
+      }
+      hint = N[hot[focus].node].type == M_DRUMS && hot[focus].idx < 48 ? "A  step on / off" : N[hot[focus].node].type == M_SAMPLER && hot[focus].idx == 0 ? "A  start / stop recording" : "L1 / R1  or right stick left/right  turn the knob"; break;
     default: hint = N[hot[focus].node].type == M_OUT ? "hold A  move      X  add a module" : "hold A  move      Y  delete      X  add a module";
   }
   txt(16, SH - BOT + 10, 1, FG, "%s", hint);
@@ -679,7 +693,7 @@ static void draw_frame(void) {
   }
   if (help) {
     static const char *t[][2] = {{"d-pad", "jump to the next port, knob or title"}, {"left stick", "move around the patch"}, {"right stick", "up / down zoom, click: see all"}, {"X", "add a module"},
-      {"A on a port", "start a cable, A again on the other end"}, {"hold A on a title", "move the module, release to drop it"}, {"B", "unplug, or cancel"},
+      {"hold A on a port", "pull a cable, release on the other end"}, {"hold A on a title", "move the module, release to drop it"}, {"B", "unplug, or cancel"},
       {"L1 / R1", "turn the knob under the cursor"}, {"right stick L/R", "turn it smoothly"}, {"Y twice", "delete the module"},
       {"R2", "plays the BUTTON module"}, {"Start", "mute"}, {"L2", "save / load patches"}, {"Menu", "save and quit"}, {"Select + Start", "hold 2 s: save and quit"}};
     rect(110, 70, 804, 580, PANEL, 252); frame(110, 70, 804, 580, MID);
@@ -688,6 +702,8 @@ static void draw_frame(void) {
   }
   SDL_RenderPresent(ren);
 }
+
+#include "intro.h"
 
 /* ================= offline test: drives the app with button presses ================= */
 static const char *shotdir;
@@ -734,7 +750,9 @@ static void add_by_menu(int type) {
   printf("FAIL: module %d not in the menu\n", type); exit(1);
 }
 static void join(int s, int sp, int d, int dp) {
-  go(H_OUT, s, sp); tap(B_A); go(H_IN, d, dp); tap(B_A);
+  go(H_OUT, s, sp); tick(B_A);
+  layout(); int h = hot_find(H_IN, d, dp); if (h < 0) { printf("FAIL: no input %d %d\n", d, dp); exit(1); }
+  cur_x = hot[h].ax; cur_y = hot[h].ay; for (int i = 0; i < 18; i++) tick(B_A); tick(0);
   if (N[d].src[dp] != s) { printf("FAIL: cable %d.%d -> %d.%d\n", s, sp, d, dp); exit(1); }
 }
 static void level(const char *what, int want_sound) {
@@ -744,6 +762,16 @@ static void level(const char *what, int want_sound) {
 }
 static void script(void) {
   int out = last_of(M_OUT);
+  { intro_start(); float blk[735 * 2], pk = 0, bad = 0;                /* the intro: sound, pictures, and it ends */
+    static const float at[] = {0.8f, 1.5f, 1.86f, 2.9f}; int a = 0;
+    for (int f = 0; f < 260; f++) {
+      intro_render(blk, 735, 2); for (int i = 0; i < 1470; i++) { bad += !isfinite(blk[i]); pk = fmaxf(pk, fabsf(blk[i])); }
+      intro_step(1.0f / 60);
+      if (shotdir && intro_t >= 0) { intro_draw(); if (a < 4 && intro_t >= at[a]) { char n[24]; snprintf(n, sizeof n, "0-intro%d", a++); shot(n); } }
+    }
+    printf("%-34s peak %.3f %s\n", "intro plays, then leaves", pk, !bad && pk > 0.1f && pk <= 1 && intro_t < 0 && intro_n < 0 ? "ok" : "FAIL");
+    intro_start(); intro_render(blk, 735, 2); intro_skip(); for (int f = 0; f < 120; f++) intro_render(blk, 735, 2);
+    printf("%-34s %s\n", "a button skips the intro", intro_t < 0 && intro_n < 0 ? "ok" : "FAIL"); }
   wait_s(0.2f); level("output alone is silent", 0); shot("1-start");
   tap(B_X); wait_s(0.2f); shot("2-menu"); tap(B_B);
   cur_x = 120; cur_y = 270; add_by_menu(M_OSC); int osc = last_of(M_OSC);
@@ -760,6 +788,9 @@ static void script(void) {
   N[osc].k[1] = 2.0f / 3;
   join(ck, 0, sq, 0); join(sq, 0, osc, 0); join(sq, 1, env, 0); join(osc, 0, flt, 0); join(flt, 0, vca, 0); join(env, 0, vca, 1); join(env, 0, flt, 1); join(vca, 0, out, 0);
   level("sequence through filter and VCA", 1);
+  { go(H_OUT, osc, 0); tap(B_A); int tapped = !wire.on && N[flt].src[0] == osc;           /* a tap leaves no cable hanging */
+    go(H_OUT, ck, 0); tick(B_A); cur_x += 3000; tick(B_A); tick(0); int away = !wire.on;
+    printf("%-34s %s\n", "releasing A elsewhere drops it", tapped && away ? "ok" : "FAIL"); }
   go(H_KNOB, flt, 0); float before = N[flt].k[0]; tap(B_L1); tap(B_L1);
   printf("%-34s %s\n", "L1 turns the knob", N[flt].k[0] < before ? "ok" : "FAIL");
   cam_x = 0; cur_x = 620; cur_y = 110; wait_s(0.6f); shot("4-patch");
@@ -783,6 +814,11 @@ static void script(void) {
     cable(sm, 0, o, 0); level("SAMPLER plays what came in", 1);
     patch_save(savepath); patch_clear(); patch_load(savepath); level("SAMPLER kept after reload", 1);
     sm = last_of(M_SAMPLER); o = last_of(M_OUT);
+    { int b = node_add(M_BUTTON, 40, 600), src = node_add(M_OSC, 40, 800); cable(b, 0, sm, 3); cable(src, 0, sm, 2); wait_s(0.1f);
+      for (int f = 0; f < 60; f++) tick(B_R2); int on = N[sm].k[0] > 0.5f; wait_s(0.5f);
+      float secs = N[sm].smp_len / (float)SR;
+      printf("%-34s %.2f s %s\n", "REC jack records while high", secs, on && N[sm].k[0] < 0.5f && secs > 0.9f && secs < 1.1f ? "ok" : "FAIL");
+      node_del(b); node_del(src); }
     float mic[735]; for (int i = 0; i < 735; i++) mic[i] = 0.02f * sinf(i * 6.2831853f * 6 / 735);
     N[sm].k[0] = 1; for (int f = 0; f < 60; f++) { mic_push(mic, 735); tick(0); } N[sm].k[0] = 0; wait_s(0.2f);
     printf("%-34s %.2f s %s\n", "SAMPLER records the microphone", N[sm].smp_len / (float)SR, N[sm].smp_len > SR / 2 ? "ok" : "FAIL");
@@ -822,10 +858,31 @@ static void script(void) {
     layout(); go(H_KNOB, dr, 1); tap(B_A); int on = N[dr].k[1] > 0.5f; tap(B_A);
     for (int k = 0; k < 48; k++) N[dr].k[k] = 0; wait_s(1); level("DRUMS with no step is silent", 0);
     printf("%-34s %s\n", "A toggles a drum step", on && N[dr].k[1] < 0.5f ? "ok" : "FAIL");
+    { int b = node_add(M_BUTTON, 40, 500), ok = 1; uncable(dr, 0);
+      for (int p = 1; p < 4; p++) {
+        cable(b, 0, dr, p); wait_s(1); float blk[64 * 2], pk[4] = {0};
+        tick(B_R2); for (int t = 0; t < 20; t++) { render(blk, 64, 2); for (int c = 1; c < 4; c++) pk[c] = fmaxf(pk[c], fabsf(N[dr].out[c])); } tick(0);
+        for (int c = 1; c < 4; c++) ok &= (pk[c] > 0.02f) == (c == p);
+        uncable(dr, p);
+      }
+      printf("%-34s %s\n", "each TRIG fires only its part", ok ? "ok" : "FAIL"); node_del(b); }
+    { float blk[2], ph[2][2]; int flips[2][2];                       /* TUNE: kick and hat cross zero more, the snare tone runs faster */
+      for (int r = 0; r < 2; r++) {
+        for (int c = 0; c < 3; c++) N[dr].k[49 + c] = r;
+        N[dr].s[2] = N[dr].s[4] = N[dr].s[5] = 1; N[dr].s[3] = 0; N[dr].ph = N[dr].ph2 = 0;
+        float last[2] = {0}; flips[r][0] = flips[r][1] = 0;
+        for (int t = 0; t < 4000; t++) {
+          render(blk, 1, 1); if (t == 99) ph[r][0] = N[dr].ph2;
+          for (int c = 0; c < 2; c++) { float v = N[dr].out[c ? 3 : 1]; flips[r][c] += v * last[c] < 0; if (v) last[c] = v; }
+        }
+      }
+      for (int c = 0; c < 3; c++) N[dr].k[49 + c] = 0.5f;
+      printf("%-34s %s\n", "TUNE raises each part", flips[1][0] > flips[0][0] && flips[1][1] > flips[0][1] && ph[1][0] > ph[0][0] ? "ok" : "FAIL"); }
+    cable(ck, 0, dr, 0);
     for (int k = 0; k < 48; k++) N[dr].k[k] = TYPES[M_DRUMS].def[k];
-    N[dr].k[35] = 1; patch_save(savepath); patch_clear(); patch_load(savepath);
-    printf("%-34s %s\n", "drum pattern survives reload", N[last_of(M_DRUMS)].k[35] > 0.5f && N[last_of(M_DRUMS)].k[0] > 0.5f && N[last_of(M_DRUMS)].k[1] < 0.5f ? "ok" : "FAIL");
-    cam_x = cam_y = 0; cur_x = 250; cur_y = 400; wait_s(0.5f); shot("19-drums"); }
+    N[dr].k[35] = 1; N[dr].k[51] = 0.75f; patch_save(savepath); patch_clear(); patch_load(savepath);
+    printf("%-34s %s\n", "drum pattern survives reload", N[last_of(M_DRUMS)].k[35] > 0.5f && N[last_of(M_DRUMS)].k[0] > 0.5f && N[last_of(M_DRUMS)].k[1] < 0.5f && fabsf(N[last_of(M_DRUMS)].k[51] - 0.75f) < 1e-3f ? "ok" : "FAIL");
+    cam_x = cam_y = 0; N[last_of(M_DRUMS)].x = 320; go(H_KNOB, last_of(M_DRUMS), 49); tap(B_R1); tap(B_R1); tap(B_R1); printf("%-34s %s\n", "L1 / R1 on the word KICK tunes it", fabsf(N[last_of(M_DRUMS)].k[49] - 0.625f) < 1e-3f ? "ok" : "FAIL"); go(H_KNOB, last_of(M_DRUMS), 50); shot("19-drums"); }
   /* a saved patch comes back whole, with every kind of module */
   { patch_clear(); for (int t = 1; t < M_COUNT; t++) node_add(t, 40, 40);
     N[last_of(M_SEQ16)].k[15] = 0.75f;
@@ -995,13 +1052,19 @@ int main(int argc, char **argv) {
   for (int s = 0; s < 3; s++) for (int p = 0; fp[p] && !fnt[s]; p++) fnt[s] = TTF_OpenFont(fp[p], fsz[s]);
   if (!fnt[0]) { fprintf(stderr, "no font\n"); return 1; }
   if (shotdir) { script(); return 0; }
-  aout_init(render); aout_open("");
+  aout_init(intro_render); intro_start(); aout_open("");
   midi_start(midi_in_cb, midi_out_pop);
   Uint32 last = SDL_GetTicks(), saved = last;
   while (!quit) {
     SDL_Event e; while (SDL_PollEvent(&e)) { if (e.type == SDL_QUIT) quit = 1; else if (e.type == SDL_CONTROLLERDEVICEREMOVED && pad) { SDL_GameControllerClose(pad); pad = NULL; } }
     Uint32 nw = SDL_GetTicks(); float dt = (nw - last) / 1000.0f; if (dt > 0.1f) dt = 0.1f; last = nw;
-    aout_poll(""); prev = held; poll_input(); update(dt); mic_update(); draw_frame();
+    aout_poll("");
+    if (intro_t >= 0) {                                        /* the intro: a new press skips it and does nothing else */
+      prev = held; poll_input(); intro_step(dt);
+      if (held & ~prev) intro_skip();
+      if (intro_t >= 0) { intro_draw(); continue; }
+    }
+    prev = held; poll_input(); update(dt); mic_update(); draw_frame();
     if (dirty && nw - saved > 5000) { patch_save(savepath); dirty = 0; saved = nw; }
   }
   aout_lock(); midi_all_off(); aout_unlock(); midi_stop();

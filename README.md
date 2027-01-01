@@ -22,11 +22,17 @@ make deploy HOST=root@<console-ip>
 
 This builds the arm64 binary and copies it to `Tools/tg5040/PATCH.pak`. Then open **Tools > PATCH**.
 
+## Intro
+
+![ED SATURA intro](images/intro.png)
+
+PATCH opens with a short **ED SATURA** intro (about 4 s), drawn in cables, with its own sound. Press any button to skip it.
+
 ## First sound
 
 1. Press **X**, choose **VCO**, press **A**, pick a type and press **A**.
-2. Put the cursor on the oscillator's **OUT** and press **A**: a cable starts.
-3. Put the cursor on **L** of the OUTPUT and press **A**.
+2. Put the cursor on the oscillator's **OUT** and hold **A**: a cable starts.
+3. Still holding **A**, move to **L** of the OUTPUT and release.
 
 ![One oscillator wired to the output](images/first-sound.png)
 
@@ -41,7 +47,7 @@ This builds the arm64 binary and copies it to `Tools/tg5040/PATCH.pak`. Then ope
 | Right stick up / down | zoom |
 | Right stick click | see the whole patch |
 | X | add a module (D-pad or either stick to browse, A to choose, B to go back) |
-| A on a port | start a cable, A again on the other end |
+| hold A on a port | pull a cable, release on the other end (release elsewhere to drop it) |
 | hold A on a title | move the module (left stick or D-pad), release to drop it |
 | B | unplug, or cancel |
 | L1 / R1 | turn the knob under the cursor |
@@ -104,6 +110,10 @@ All of them output PITCH (to VCO PITCH) and GATE (to ENV GATE).
 
 **A** switches a step on or off. A CLOCK with DIV x4 moves it in sixteenth notes; with no cable it plays at 120 BPM. Outputs: MIX, KICK, SNARE, HAT.
 
+**TR KICK**, **TR SNR** and **TR HAT** fire one part on each pulse (BUTTON, CLOCK, a sequencer GATE), on top of the grid. With no CLOCK cable, the grid stops running by itself as soon as a trig is wired.
+
+The words **KICK**, **SNARE** and **HAT** are the tunes: put the cursor on one and use L1 / R1 or the right stick, -12 to +12 semitones.
+
 ## Mixer and delay
 
 ![Ping-pong delay on the mixer's send and return](images/send-return.png)
@@ -116,7 +126,7 @@ To use it in stereo on the send: SEND > DELAY IN, DELAY OUT L > **RET L**, OUT R
 
 ## Sampler
 
-Put the cursor on **REC**, press **A** to record and **A** to stop (8 s at most). It records what is wired into **IN**, otherwise the microphone. Without a GATE cable the sample loops; with one: HIT (once), LOOP (restarted by each gate), HOLD (while the gate lasts). Recordings are saved next to the patch.
+Put the cursor on **REC**, press **A** to record and **A** to stop (8 s at most). It records what is wired into **IN**, otherwise the microphone. The **REC** input does the same from a signal: it records for as long as the signal is high. Without a GATE cable the sample loops; with one: HIT (once), LOOP (restarted by each gate), HOLD (while the gate lasts). Recordings are saved next to the patch. Playback uses 4-point interpolation, with extra reads when pitched up; microphone takes are cleared of offset and rumble, then brought up to level.
 
 ## Scope
 

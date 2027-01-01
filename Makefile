@@ -7,7 +7,7 @@ HOST ?= root@trimui.local
 SSH  ?= ssh
 PAK   = /mnt/SDCARD/Tools/tg5040/PATCH.pak
 
-build/patch: $(SRC) src/aout.h src/dsp.h src/midi.h
+build/patch: $(SRC) src/aout.h src/dsp.h src/midi.h src/intro.h
 	@mkdir -p build
 	cc -O2 -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-misleading-indentation $$(sdl2-config --cflags) -o $@ $(SRC) $$(sdl2-config --libs) -lSDL2_ttf -lm -lpthread -ldl
 test: build/patch

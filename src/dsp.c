@@ -34,7 +34,7 @@ const Type TYPES[M_COUNT] = {
   [M_LADDER] = {"LADDER", "fat 24 dB low-pass, sings when pushed", 2, 1, 4, {"IN", "CUT"}, {"OUT"}, {"CUTOFF", "RESO", "DRIVE", "CUT AMT"}, {0.5f, 0.5f, 0.2f, 0.6f}, {0, 0, 0, 0}},
   [M_VOWEL]  = {"VOWEL", "formant filter: A E I O U", 2, 1, 2, {"IN", "MOD"}, {"OUT"}, {"VOWEL", "SHARP"}, {0.0f, 0.6f}, {0, 0}},
   [M_COMB]   = {"COMB", "tuned short echo: flutes, metal", 2, 1, 2, {"IN", "PITCH"}, {"OUT"}, {"NOTE", "FEEDBK"}, {0.4f, 0.7f}, {61, 0}},
-  [M_SAMPLER] = {"SAMPLER", "records the mic (or IN) and plays it back", 3, 1, 5, {"GATE", "PITCH", "IN"}, {"OUT"},
+  [M_SAMPLER] = {"SAMPLER", "records the mic (or IN) and plays it back", 4, 1, 5, {"GATE", "PITCH", "IN", "REC"}, {"OUT"},
                  {"REC", "TUNE", "START", "LENGTH", "MODE"}, {0.0f, 0.5f, 0.0f, 1.0f, 0.0f}, {2, 49, 0, 0, 3}},
   [M_SEQ16]  = {"SEQ 16", "16 step melody, needs a CLOCK", 1, 2, 17, {"CLOCK"}, {"PITCH", "GATE"},
                 {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "SCALE"},
@@ -47,8 +47,8 @@ const Type TYPES[M_COUNT] = {
   [M_MIDIIN]  = {"MIDI IN", "notes and controllers from a keyboard", 0, 4, 2, {0}, {"PITCH", "GATE", "VEL", "CC"}, {"CHANNEL", "CC NUM"}, {0, 1 / 127.0f}, {17, 128}},
   [M_MIDIOUT] = {"MIDI OUT", "plays external instruments", 3, 0, 3, {"PITCH", "GATE", "CC"}, {0}, {"CHANNEL", "VELOCITY", "CC NUM"}, {0, 0.8f, 74 / 127.0f}, {16, 0, 128}},
   [M_SCOPE]   = {"SCOPE", "shows the signal that goes through it", 1, 1, 2, {"IN"}, {"THRU"}, {"TIME", "ZOOM"}, {0.3f, 0}, {0, 0}},
-  [M_DRUMS]   = {"DRUMS", "kick, snare and hat on 16 steps", 1, 4, 49, {"CLOCK"}, {"MIX", "KICK", "SNARE", "HAT"}, {[48] = "LEVEL"},
-                 {[0] = 1, [4] = 1, [8] = 1, [12] = 1, [20] = 1, [28] = 1, [34] = 1, [38] = 1, [42] = 1, [46] = 1, [48] = 0.8f}, {[0 ... 47] = 2}},
+  [M_DRUMS]   = {"DRUMS", "kick, snare and hat on 16 steps", 4, 4, 52, {"CLOCK", "TR KICK", "TR SNR", "TR HAT"}, {"MIX", "KICK", "SNARE", "HAT"}, {[48] = "LEVEL", "TUN", "TUN", "TUN"},
+                 {[0] = 1, [4] = 1, [8] = 1, [12] = 1, [20] = 1, [28] = 1, [34] = 1, [38] = 1, [42] = 1, [46] = 1, [48] = 0.8f, 0.5f, 0.5f, 0.5f}, {[0 ... 47] = 2, [49 ... 51] = 25}},
 };
 
 Node N[MAXN];
@@ -136,6 +136,7 @@ void knob_text(int t, int k, float v, char *b, int n) {
   else if (t == M_OSC && k == 2) snprintf(b, n, "%+.0f ct", (v - 0.5f) * 100);
   else if (t == M_LFO && k == 0) snprintf(b, n, "%.2f Hz", lfo_hz(v));
   else if (t == M_LFO && k == 1) snprintf(b, n, "%s", sh[pick(v, 4)]);
+  else if (t == M_DRUMS && k > 48) snprintf(b, n, "%+.0f", (v - 0.5f) * 24);   /* semitones */
   else if (t == M_SAMPLER && k == 0) snprintf(b, n, "%s", v > 0.5f ? "ON" : "OFF");
   else if (t == M_SAMPLER && k == 1) snprintf(b, n, "%+d st", pick(v, 49) - 24);
   else if (t == M_SAMPLER && k == 4) { static const char *md2[3] = {"HIT", "LOOP", "HOLD"}; snprintf(b, n, "%s", md2[pick(v, 3)]); }
@@ -284,6 +285,18 @@ static inline float polyblep(float t, float dt) {
   return 0;
 }
 static float in(const Node *n, int p, float dflt) { return n->src[p] >= 0 ? N[n->src[p]].out[n->sport[p]] : dflt; }
+static float smp_read(const float *x, int len, double pos) {     /* 4 point Hermite: much cleaner than a straight line */
+  int a = (int)pos; float f = (float)(pos - a);
+#define AT(i) x[(i) < 0 ? 0 : (i) >= len ? len - 1 : (i)]
+  float p0 = AT(a - 1), p1 = AT(a), p2 = AT(a + 1), p3 = AT(a + 2);
+#undef AT
+  return p1 + 0.5f * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)));
+}
+static void mic_clean(Node *n) {          /* after a microphone take: no offset nor rumble (25 Hz), then brought up */
+  float x1 = n->smp[0], y1 = 0, pk = 1e-4f;
+  for (int i = 0; i < n->smp_len; i++) { float x = n->smp[i]; y1 = x - x1 + 0.9964f * y1; x1 = x; n->smp[i] = y1; if (fabsf(y1) > pk) pk = fabsf(y1); }
+  float g = 0.9f / pk; if (g > 30) g = 30; for (int i = 0; i < n->smp_len; i++) n->smp[i] *= g;
+}
 
 static float note_hz(float semi) { return 440.0f * exp2f((semi - 69) / 12.0f); }
 static float tap_buf(const Node *n, float len) {          /* len samples behind the write head */
@@ -529,19 +542,28 @@ static void step(Node *n) {
       if (v + 1 != (int)n->s[2]) { midi_send(0xB0 | ch, pick(n->k[2], 128), v); n->s[2] = v + 1; }
     }
   } break;
-  case M_DRUMS: {                  /* step in i; s: 1 running, 2 kick, 3 kick pitch, 4 snare, 5 hat, 6 last noise */
+  case M_DRUMS: {                  /* step in i; s: 1 running, 2 kick, 3 kick pitch, 4 snare, 5 hat, 6 last noise, 7 hat noise; uni: 1..3 trig inputs, 4 hat phase, 5 last slope */
     int hit = 0;
     if (n->src[0] >= 0) { int g = in(n, 0, 0) > 0.5f; hit = g && !n->gate; n->gate = g; }
-    else if ((n->uni[0] -= 1) <= 0) { n->uni[0] += SR * 60 / 120.0f / 4; hit = 1; }    /* no CLOCK: 120 BPM */
+    else if (n->src[1] < 0 && n->src[2] < 0 && n->src[3] < 0 && (n->uni[0] -= 1) <= 0) { n->uni[0] += SR * 60 / 120.0f / 4; hit = 1; }    /* no CLOCK: 120 BPM */
     if (hit) {
       int st = n->i & 15; n->i = (st + 1) & 15; n->s[1] = 1;
       if (n->k[st] > 0.5f) { n->s[2] = 1; n->s[3] = 1; n->ph = 0; }
       if (n->k[16 + st] > 0.5f) { n->s[4] = 1; n->ph2 = 0; }
       if (n->k[32 + st] > 0.5f) n->s[5] = 1;
     }
-    float w = noise(), hp = w - n->s[6]; n->s[6] = w;
-    n->ph += (45 + 120 * n->s[3]) / SR; if (n->ph >= 1) n->ph -= 1;
-    n->ph2 += 185.0f / SR; if (n->ph2 >= 1) n->ph2 -= 1;
+    for (int p = 1; p < 4; p++) {                                  /* a trig fires its part, whatever the grid says */
+      int g = n->src[p] >= 0 && in(n, p, 0) > 0.5f, was = n->uni[p] > 0.5f; n->uni[p] = g;
+      if (!g || was) continue;
+      if (p == 1) { n->s[2] = 1; n->s[3] = 1; n->ph = 0; } else if (p == 2) { n->s[4] = 1; n->ph2 = 0; } else n->s[5] = 1;
+    }
+    float tk = exp2f((n->k[49] - 0.5f) * 2), ts = exp2f((n->k[50] - 0.5f) * 2), th = exp2f((n->k[51] - 0.5f) * 2);   /* one octave each way */
+    float w = noise();
+    n->uni[4] += th < 1 ? th : 1; if (n->uni[4] >= 1) { n->uni[4] -= 1; n->s[7] = w; }   /* HAT down: slower noise, darker */
+    float slope = n->s[7] - n->s[6], hp = th > 1 ? slope - n->uni[5] * (th - 1) * 0.5f : slope;   /* HAT up: brighter */
+    n->s[6] = n->s[7]; n->uni[5] = slope;
+    n->ph += (45 + 120 * n->s[3]) * tk / SR; if (n->ph >= 1) n->ph -= 1;
+    n->ph2 += 185.0f * ts / SR; if (n->ph2 >= 1) n->ph2 -= 1;
     float kick = sinf(6.2831853f * n->ph) * n->s[2], snare = (w * 0.6f + sinf(6.2831853f * n->ph2) * 0.5f) * n->s[4], hat = hp * 0.35f * n->s[5];
     n->s[2] *= 1 - 1.0f / (0.11f * SR); n->s[3] *= 1 - 1.0f / (0.025f * SR);
     n->s[4] *= 1 - 1.0f / (0.06f * SR); n->s[5] *= 1 - 1.0f / (0.018f * SR);
@@ -550,37 +572,42 @@ static void step(Node *n) {
     n->out[0] = clampf((kick + snare * 0.8f + hat) * lv, -1.5f, 1.5f);
   } break;
   case M_SCOPE: n->out[0] = in(n, 0, 0); n->buf[n->wp] = n->out[0]; n->wp = (n->wp + 1) % DLY; break;
-  case M_SAMPLER: {
+  case M_SAMPLER: {                /* s: 2 was recording, 3 declick tail, 4 last sample; uni[1]: REC jack */
+    int r = n->src[3] >= 0 && in(n, 3, 0) > 0.5f, r0 = n->uni[1] > 0.5f; n->uni[1] = r;
+    if (r != r0) n->k[0] = r;                                  /* the REC jack records for as long as it is high */
     int rec = n->k[0] > 0.5f, was = n->s[2] > 0.5f;
     if (rec && !was) { n->smp_len = 0; n->i = 0; n->smp_dirty = 1; }
-    if (!rec && was && n->src[2] < 0 && n->smp_len) {          /* the microphone is quiet: bring it up */
-      float pk = 1e-4f; for (int i = 0; i < n->smp_len; i++) if (fabsf(n->smp[i]) > pk) pk = fabsf(n->smp[i]);
-      float g = 0.9f / pk; if (g > 30) g = 30; for (int i = 0; i < n->smp_len; i++) n->smp[i] *= g;
-    }
+    if (!rec && was && n->src[2] < 0 && n->smp_len) mic_clean(n);
     n->s[2] = rec;
     if (rec) {
       if (n->src[2] >= 0 || mic_have) n->smp[n->smp_len++] = n->src[2] >= 0 ? in(n, 2, 0) : mic_now;
       if (n->smp_len >= SMAX) n->k[0] = 0;                     /* full: stop */
-      n->out[0] = 0;                                           /* silent while recording: no feedback */
+      n->out[0] = 0; n->s[3] = n->s[4] = 0;                    /* silent while recording: no feedback */
       break;
     }
     int gated = n->src[0] >= 0, g = in(n, 0, 0) > 0.5f, mode = gated ? pick(n->k[4], 3) : 1;
-    if (g && !n->gate) { n->pos = 0; n->i = 1; }
+    int cut = 0, playing = n->i;
+    if (g && !n->gate) { cut = playing; n->pos = 0; n->i = 1; }
     n->gate = g;
     if (!gated) n->i = 1;                                      /* no gate cable: loops by itself */
-    else if (mode == 2 && !g) n->i = 0;
+    else if (mode == 2 && !g) { cut |= n->i; n->i = 0; }
     int start = (int)(n->k[2] * n->smp_len), len = (int)(n->k[3] * (n->smp_len - start));
     if (len < 64) len = n->smp_len - start < 64 ? n->smp_len - start : 64;
+    if (cut) n->s[3] = n->s[4];                                /* what was sounding dies away instead of clicking */
     float y = 0;
     if (n->i && len > 1) {
       if (n->pos >= len) { if (mode == 0) n->i = 0; n->pos = fmod(n->pos, len); }
       if (n->i) {
-        int a = (int)n->pos; float f = n->pos - a;
-        float fade = (float)(a < len - a ? a : len - a) / 100; if (fade > 1) fade = 1;
-        y = (n->smp[start + a] * (1 - f) + n->smp[start + (a + 1 < len ? a + 1 : a)] * f) * fade;
-        n->pos += exp2f((pick(n->k[1], 49) - 24) / 12.0f + in(n, 1, 0));
+        double step = exp2f((pick(n->k[1], 49) - 24) / 12.0f + in(n, 1, 0));
+        int sub = step > 1.001 ? (step > 3 ? 4 : (int)ceil(step)) : 1;    /* pitched up: several reads, less aliasing */
+        for (int q = 0; q < sub; q++) y += smp_read(n->smp + start, len, n->pos + step * q / sub);
+        y /= sub;
+        int a = (int)n->pos, edge = len < 400 ? len / 2 : 200;
+        float fade = (float)(a < len - a ? a : len - a) / edge; if (fade < 1) y *= fade;
+        n->pos += step;
       }
     }
+    y += n->s[3]; n->s[3] *= 0.97f; n->s[4] = y;
     n->out[0] = y * 0.8f;
   } break;
   }

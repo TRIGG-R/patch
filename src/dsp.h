@@ -6,7 +6,7 @@
 #define NJACK 8                    /* the OUTPUT has one input per jack */
 #define MAXIN 10                   /* MIXER: 8 channels and the two returns */
 #define MAXOUT 4
-#define MAXK 49                    /* DRUMS: 3 x 16 steps and the level */
+#define MAXK 52                    /* DRUMS: 3 x 16 steps, the level and 3 tunes */
 #define NBALL 6
 #define WAVE 192
 #define WFAST 4                     /* samples per point: 192 points = 17 ms */
