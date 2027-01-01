@@ -26,7 +26,7 @@ This builds the arm64 binary and copies it to `Tools/tg5040/PATCH.pak`. Then ope
 
 ![ED SATURA intro](images/intro.png)
 
-PATCH opens with a short **ED SATURA** intro (about 4 s), drawn in cables, with its own sound. Press any button to skip it.
+PATCH opens with a short **ED SATURA** intro (about 3 s): the name in thin capitals on black, one red line, and a quiet low chord. Press any button to skip it.
 
 ## First sound
 
